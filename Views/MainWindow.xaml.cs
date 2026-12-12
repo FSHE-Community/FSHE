@@ -605,10 +605,13 @@ public sealed partial class MainWindow : Window
             string label;
             if (string.IsNullOrWhiteSpace(drive.VolumeLabel))
             {
-                // 无卷标时用 Windows 中文习惯名（系统 C: / 本地磁盘）
-                label = drive.DriveType == DriveType.Fixed
-                    ? (letter == "C:" ? $"系统 ({letter})" : $"本地磁盘 ({letter})")
-                    : letter;
+                // 无卷标时使用 Windows 资源管理器默认名称
+                label = drive.DriveType switch
+                {
+                    DriveType.Fixed => $"本地磁盘 ({letter})",
+                    DriveType.Removable => $"可移动磁盘 ({letter})",
+                    _ => letter,
+                };
             }
             else
             {
@@ -620,7 +623,7 @@ public sealed partial class MainWindow : Window
                 Style = (Style)Application.Current.Resources["NavItemStyle"],
                 Margin = new Thickness(24, 0, 12, 0),
                 Tag = drive.Name,
-                Content = BuildDriveNavContent(label),
+                Content = BuildDriveNavContent(label, drive.Name),
             };
             btn.Click += NavItem_Click;
             DrivesPanel.Children.Add(btn);
@@ -628,7 +631,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private static object BuildDriveNavContent(string label)
+    private static object BuildDriveNavContent(string label, string rootPath)
     {
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
@@ -638,10 +641,18 @@ public sealed partial class MainWindow : Window
         var chevron = new FontIcon { Glyph = "\uE76C", FontSize = 8, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(chevron, 0);
 
-        var icon = new FontIcon { Glyph = "\uE977", FontSize = 15, VerticalAlignment = VerticalAlignment.Center };
+        var icon = new Image
+        {
+            Width = 16,
+            Height = 16,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Stretch = Stretch.Uniform,
+            Source = ShellIconHelper.GetDriveIcon(rootPath),
+        };
         Grid.SetColumn(icon, 1);
 
-        var labelBlock = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+        var labelBlock = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         Grid.SetColumn(labelBlock, 2);
 
         grid.Children.Add(chevron);
