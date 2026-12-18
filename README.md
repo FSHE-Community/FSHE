@@ -62,11 +62,11 @@ irm https://raw.githubusercontent.com/FSHE-Community/FSHE/main/install.ps1 | iex
 iwr https://raw.githubusercontent.com/FSHE-Community/FSHE/main/install.ps1 -OutFile install.ps1
 
 .\install.ps1                  # 安装最新正式版
-.\install.ps1 -Version 1.2.0.1   # 安装指定版本
+.\install.ps1 -Version 1.2.0.2   # 安装指定版本
 .\install.ps1 -Force           # 已安装同版本时强制重装
 .\install.ps1 -DownloadOnly    # 只下载安装包，不安装
 .\install.ps1 -Uninstall       # 静默卸载
-.\install.ps1 -LocalInstaller .\FSHE-Setup-1.2.0.1.exe   # 装本地已有的安装包（离线）
+.\install.ps1 -LocalInstaller .\FSHE-Setup-1.2.0.2.exe   # 装本地已有的安装包（离线）
 ```
 
 > 从 GitHub 直连下载慢（国内常见）时可加镜像，脚本会用 Release 的 SHA256 校验安装包：

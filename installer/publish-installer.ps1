@@ -67,6 +67,57 @@ New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
     -o $stagingDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish 失败（退出码 $LASTEXITCODE）。" }
 
+Write-Step '精简发布输出'
+# WinUI 自带的 70+ 语言 MUI 目录：FSHE 只有简中界面，保留简中/繁中/英文即可
+$keepCultures = @('zh-CN', 'zh-TW', 'en-US', 'en-us')
+$removedLangDirs = 0
+Get-ChildItem $stagingDir -Directory | ForEach-Object {
+    if ($keepCultures -contains $_.Name) { return }
+    $directFiles = @(Get-ChildItem $_.FullName -File)
+    $subDirs = @(Get-ChildItem $_.FullName -Directory)
+    if ($directFiles.Count -gt 0 -and $subDirs.Count -eq 0 -and
+        @($directFiles | Where-Object { $_.Extension -ne '.mui' }).Count -eq 0) {
+        Remove-Item $_.FullName -Recurse -Force
+        $removedLangDirs++
+    }
+}
+
+# Windows App SDK 的 AI/ML/Workloads 组件：FSHE 不涉及任何 AI 功能，全部移除
+$unusedFiles = @(
+    'DirectML.dll', 'onnxruntime.dll', 'onnxruntime.lib', 'onnxruntime_providers_shared.dll',
+    'Microsoft.ML.OnnxRuntime.dll',
+    'Microsoft.Graphics.Imaging.dll', 'Microsoft.Graphics.Imaging.Projection.dll',
+    'Microsoft.Graphics.ImagingInternal.ImageObjectRemover.winmd', 'Microsoft.Graphics.ImagingInternal.winmd',
+    'Microsoft.Graphics.Internal.Imaging.winmd',
+    'Microsoft.Windows.AI.ContentModerationInternal.winmd', 'Microsoft.Windows.AI.ContentSafety.dll',
+    'Microsoft.Windows.AI.ContentSafety.Projection.dll', 'Microsoft.Windows.AI.Foundation.Projection.dll',
+    'Microsoft.Windows.AI.FoundationInternal.winmd', 'Microsoft.Windows.AI.GenerativeInternal.winmd',
+    'Microsoft.Windows.AI.Imaging.dll', 'Microsoft.Windows.AI.Imaging.Projection.dll',
+    'Microsoft.Windows.AI.MachineLearning.dll', 'Microsoft.Windows.AI.MachineLearning.Projection.dll',
+    'Microsoft.Windows.AI.Projection.dll', 'Microsoft.Windows.AI.Text.dll',
+    'Microsoft.Windows.AI.Text.Projection.dll',
+    'Microsoft.Windows.Internal.AI.ContentModeration.winmd', 'Microsoft.Windows.Internal.AI.Generative.winmd',
+    'Microsoft.Windows.Internal.Vision.winmd', 'Microsoft.Windows.Private.Workloads.SessionManager.winmd',
+    'Microsoft.Windows.PrivateCommon.winmd', 'Microsoft.Windows.SemanticSearch.winmd',
+    'Microsoft.Windows.Vision.winmd', 'Microsoft.Windows.VisionInternal.winmd',
+    'Microsoft.Windows.Workloads.dll', 'Microsoft.Windows.Workloads.pri',
+    'Microsoft.Windows.Workloads.Resources_ec.dll', 'Microsoft.Windows.Workloads.Resources.dll',
+    'SessionHandleIPCProxyStub.dll',
+    'workloads.365.json', 'workloads.json', 'workloads.lnl.json', 'workloads.qnn.json', 'workloads.stx.json'
+)
+$removedFiles = 0
+foreach ($name in $unusedFiles) {
+    $path = Join-Path $stagingDir $name
+    if (Test-Path $path) { Remove-Item $path -Force; $removedFiles++ }
+}
+foreach ($dirName in @('NpuDetect')) {
+    $path = Join-Path $stagingDir $dirName
+    if (Test-Path $path) { Remove-Item $path -Recurse -Force; $removedFiles++ }
+}
+$pdbCount = @(Get-ChildItem $stagingDir -Filter '*.pdb' -File).Count
+Get-ChildItem $stagingDir -Filter '*.pdb' -File | Remove-Item -Force
+Write-Host "  已移除 $removedLangDirs 个语言目录、$removedFiles 个 AI/ML 组件与 $pdbCount 个 PDB" -ForegroundColor Green
+
 # ------------------------------------------------------------ 2. 校验必需文件
 Write-Step '校验 WinUI 运行时资源'
 $required = @(
