@@ -160,7 +160,7 @@
                 ItemContainerStyle="{StaticResource FileRowStyle}"
                 DoubleTapped="ItemContainer_DoubleTapped"
                 SelectionChanged="ItemList_SelectionChanged"
-                KeyDown="ItemsControl_KeyDown">
+                PreviewKeyDown="ItemsControl_KeyDown">
                 <ListView.ItemTemplate>
                     <DataTemplate>
                         <Grid Padding="0,2">
@@ -242,7 +242,7 @@
                 ItemContainerStyle="{StaticResource FileRowStyle}"
                 DoubleTapped="ItemContainer_DoubleTapped"
                 SelectionChanged="ItemList_SelectionChanged"
-                KeyDown="ItemsControl_KeyDown">
+                PreviewKeyDown="ItemsControl_KeyDown">
                 <ListView.ItemTemplate>
                     <DataTemplate>
                         <StackPanel Padding="16,5" Orientation="Horizontal" Spacing="10">
@@ -269,7 +269,7 @@
                 SelectionMode="Extended"
                 DoubleTapped="ItemContainer_DoubleTapped"
                 SelectionChanged="ItemList_SelectionChanged"
-                KeyDown="ItemsControl_KeyDown">
+                PreviewKeyDown="ItemsControl_KeyDown">
                 <GridView.ItemTemplate>
                     <DataTemplate>
                         <StackPanel Width="108" Padding="6,10" Spacing="6">

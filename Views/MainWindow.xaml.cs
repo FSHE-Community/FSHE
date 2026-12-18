@@ -223,6 +223,42 @@ public sealed partial class MainWindow : Window
         };
         kSearch.Invoked += (_, __) => ShowSearchBox();
         host.Add(kSearch);
+
+        // Ctrl+Shift+T → 恢复最近关闭的标签页
+        var kReopen = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
+        {
+            Key = VirtualKey.T,
+            Modifiers = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift
+        };
+        kReopen.Invoked += (_, __) => ReopenLastClosedTab();
+        host.Add(kReopen);
+
+        // Alt+← / Alt+→ → 后退 / 前进
+        var kBack = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
+        {
+            Key = VirtualKey.Left,
+            Modifiers = VirtualKeyModifiers.Menu
+        };
+        kBack.Invoked += (_, __) => NavigateBack();
+        host.Add(kBack);
+
+        var kForward = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
+        {
+            Key = VirtualKey.Right,
+            Modifiers = VirtualKeyModifiers.Menu
+        };
+        kForward.Invoked += (_, __) => NavigateForward();
+        host.Add(kForward);
+    }
+
+    private void ReopenLastClosedTab()
+    {
+        if (_recentlyClosed.Count == 0) return;
+        var restored = _recentlyClosed.Pop();
+        var newTab = new TabItem(restored.Title, restored.Path);
+        var currentIndex = _activeTab != null ? Tabs.IndexOf(_activeTab) : Tabs.Count - 1;
+        Tabs.Insert(Math.Min(currentIndex + 1, Tabs.Count), newTab);
+        SelectTab(newTab);
     }
 
     private void CloseActiveTab()
@@ -883,6 +919,8 @@ public sealed partial class MainWindow : Window
             page.SortChanged += OnPageSortChanged;
             page.ViewChanged += OnPageViewChanged;
             page.PreviewItemChanged += OnPagePreviewChanged;
+            page.NewTabRequested += OnPageNewTabRequested;
+            page.GoUpRequested += (_, __) => NavigateUp();
             OnPageCountChanged(page, page.CurrentCount);
             UpdateSortUI(_sortKey, _sortAscending);
             SyncViewMenus(page.CurrentViewName);
@@ -1032,25 +1070,49 @@ public sealed partial class MainWindow : Window
 
     // ================== 工具栏事件 ==================
 
-    private void BackButton_Click(object sender, RoutedEventArgs e)
+    private void BackButton_Click(object sender, RoutedEventArgs e) => NavigateBack();
+
+    private void NavigateBack()
     {
         if (_backStack.Count == 0) return;
         _forwardStack.Push(_currentPath);
         NavigateTo(_backStack.Pop(), addToHistory: false);
     }
 
-    private void ForwardButton_Click(object sender, RoutedEventArgs e)
+    private void ForwardButton_Click(object sender, RoutedEventArgs e) => NavigateForward();
+
+    private void NavigateForward()
     {
         if (_forwardStack.Count == 0) return;
         _backStack.Push(_currentPath);
         NavigateTo(_forwardStack.Pop(), addToHistory: false);
     }
 
-    private void UpButton_Click(object sender, RoutedEventArgs e)
+    private void UpButton_Click(object sender, RoutedEventArgs e) => NavigateUp();
+
+    private void NavigateUp()
     {
         if (_currentPath is "::HOME" or "::NETWORK" or "::RECYCLE" || !Directory.Exists(_currentPath)) return;
         var parent = Path.GetDirectoryName(_currentPath.TrimEnd(Path.DirectorySeparatorChar));
         if (parent != null) NavigateTo(parent);
+    }
+
+    private void OnPageNewTabRequested(object? sender, string path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        var title = path switch
+        {
+            "::HOME" => "主页",
+            "::NETWORK" => "网络",
+            "::RECYCLE" => "回收站",
+            _ => new DirectoryInfo(path).Name,
+        };
+        if (string.IsNullOrEmpty(title)) title = path;
+
+        var tab = new TabItem(title, path);
+        var currentIndex = _activeTab != null ? Tabs.IndexOf(_activeTab) : Tabs.Count - 1;
+        Tabs.Insert(Math.Min(currentIndex + 1, Tabs.Count), tab);
+        SelectTab(tab);
     }
 
     private void HomeButton_Click(object sender, RoutedEventArgs e)
@@ -1114,12 +1176,9 @@ public sealed partial class MainWindow : Window
 
     private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs e)
     {
-        // 清空搜索框时恢复完整列表
-        if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput &&
-            string.IsNullOrWhiteSpace(sender.Text))
-        {
-            GetPage()?.ApplySearch(string.Empty);
-        }
+        // 实时过滤：边输入边缩小当前列表
+        if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
+            GetPage()?.ApplySearch(sender.Text.Trim());
     }
 
     private void SearchToggle_Click(object sender, RoutedEventArgs e)

@@ -1,8 +1,11 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Net.NetworkInformation;
+using System.Security.Cryptography;
+using System.Text;
 using FSHE.Models;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -12,6 +15,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using Microsoft.VisualBasic.FileIO;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.System;
 
@@ -36,16 +40,22 @@ public sealed partial class FileExplorerPage : Page
     /// <summary>预览目标变化（复选框勾选或点击项目）；null 表示无选中。</summary>
     public event EventHandler<FileSystemItem?>? PreviewItemChanged;
 
+    /// <summary>请求在新标签页中打开（文件夹右键菜单）。</summary>
+    public event EventHandler<string>? NewTabRequested;
+
+    /// <summary>请求返回上级目录（Backspace / 双击空白）。</summary>
+    public event EventHandler? GoUpRequested;
+
     /// <summary>当前目录的项目总数（供宿主在订阅事件前主动读取）。</summary>
     public int CurrentCount => _allItems.Count;
 
-    /// <summary>当前目录所有文件的总大小（文件夹不计入），供底部状态栏显示。</summary>
+    /// <summary>当前可见项目的总大小（文件夹不计入），供底部状态栏显示。</summary>
     public string TotalSizeDisplay
     {
         get
         {
             long total = 0;
-            foreach (var item in _allItems)
+            foreach (var item in Items)
             {
                 if (!item.IsDirectory) total += FileSize(item.FullPath);
             }
@@ -102,6 +112,32 @@ public sealed partial class FileExplorerPage : Page
         ContentHost.AddHandler(PointerMovedEvent, new PointerEventHandler(ContentHost_PointerMoved), true);
         ContentHost.AddHandler(PointerReleasedEvent, new PointerEventHandler(ContentHost_PointerReleased), true);
         ContentHost.AddHandler(PointerCaptureLostEvent, new PointerEventHandler(ContentHost_PointerCaptureLost), true);
+        ContentHost.AddHandler(DoubleTappedEvent, new DoubleTappedEventHandler(ContentHost_DoubleTapped), true);
+
+        DetailsList.RightTapped += ItemList_RightTapped;
+        SimpleList.RightTapped += ItemList_RightTapped;
+        ItemsGrid.RightTapped += ItemList_RightTapped;
+        RegisterListAccelerators();
+    }
+
+    /// <summary>把常用快捷键限定在文件列表区域内，避免与地址栏/搜索框冲突。</summary>
+    private void RegisterListAccelerators()
+    {
+        AddListAccelerator(VirtualKey.A, SelectAllVisible);
+        AddListAccelerator(VirtualKey.C, CopySelected);
+        AddListAccelerator(VirtualKey.X, CutSelected);
+        AddListAccelerator(VirtualKey.V, () => _ = PasteAsync());
+    }
+
+    private void AddListAccelerator(VirtualKey key, Action action)
+    {
+        var accelerator = new KeyboardAccelerator { Key = key, Modifiers = VirtualKeyModifiers.Control };
+        accelerator.Invoked += (_, e) =>
+        {
+            action();
+            e.Handled = true;
+        };
+        ContentHost.KeyboardAccelerators.Add(accelerator);
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -170,6 +206,7 @@ public sealed partial class FileExplorerPage : Page
         _allItems.AddRange(Items);
         CountChanged?.Invoke(this, Items.Count);
         _currentPath = "::NETWORK";
+        FocusActiveView();
     }
 
     private int _loadVersion;
@@ -200,6 +237,7 @@ public sealed partial class FileExplorerPage : Page
         RaiseCount();
         _currentPath = "::RECYCLE";
         PreviewItemChanged?.Invoke(this, null);
+        FocusActiveView();
     }
 
     private void LoadDirectory(string path)
@@ -256,6 +294,20 @@ public sealed partial class FileExplorerPage : Page
         UpdateEmptyState(string.Empty);
         RaiseCount();
         PreviewItemChanged?.Invoke(this, null);
+        FocusActiveView();
+    }
+
+    /// <summary>导航完成后把键盘焦点交给当前视图，保证 Enter/Backspace 等快捷键可用。</summary>
+    private void FocusActiveView()
+    {
+        Control view = _mode switch
+        {
+            ViewMode.List => SimpleList,
+            ViewMode.Tiles => ItemsGrid,
+            _ => DetailsList,
+        };
+        if (view.Visibility == Visibility.Visible)
+            view.Focus(FocusState.Programmatic);
     }
 
     private static bool IsHidden(string path)
@@ -292,12 +344,22 @@ public sealed partial class FileExplorerPage : Page
         Items.Clear();
         foreach (var item in _allItems)
         {
-            if (_tagFilter != null && item.FileTag != _tagFilter) continue;
+            if (_tagFilter != null && item.FileTag != _tagFilter)
+            {
+                if (item.IsSelected) item.IsSelected = false;
+                continue;
+            }
             if (!string.IsNullOrWhiteSpace(_searchQuery) &&
-                !item.Name.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase)) continue;
+                !item.Name.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase))
+            {
+                if (item.IsSelected) item.IsSelected = false;
+                continue;
+            }
             Items.Add(item);
         }
         UpdateEmptyState(_searchQuery);
+        CountChanged?.Invoke(this, Items.Count);
+        PreviewItemChanged?.Invoke(this, GetSelected().FirstOrDefault());
     }
 
     private void UpdateEmptyState(string query)
@@ -455,7 +517,19 @@ public sealed partial class FileExplorerPage : Page
     private void SelectAllBox_Changed(object sender, RoutedEventArgs e)
     {
         var check = SelectAllBox.IsChecked == true;
-        foreach (var item in _allItems) item.IsSelected = check;
+        CurrentList.SelectedItems.Clear();
+        foreach (var item in Items)
+        {
+            item.IsSelected = check;
+            if (check) CurrentList.SelectedItems.Add(item);
+        }
+    }
+
+    /// <summary>全选当前可见（已过滤）的项目，不会选中被搜索/标签过滤掉的项目。</summary>
+    public void SelectAllVisible()
+    {
+        SelectAllBox.IsChecked = true;
+        SelectAllBox_Changed(SelectAllBox, new RoutedEventArgs());
     }
 
     // === 交互：单击选中，双击打开 ===
@@ -476,6 +550,366 @@ public sealed partial class FileExplorerPage : Page
             if (gv.SelectedItem is FileSystemItem sel) PreviewItemChanged?.Invoke(this, sel);
             else PreviewItemChanged?.Invoke(this, null);
         }
+    }
+
+    // ================== 右键菜单 ==================
+
+    private void ItemList_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (sender is not ListViewBase list) return;
+        var item = FindItem(e.OriginalSource);
+
+        if (item == null)
+        {
+            ShowBackgroundMenu(list, e.GetPosition(list));
+            e.Handled = true;
+            return;
+        }
+
+        if (!item.IsSelected)
+        {
+            list.SelectedItems.Clear();
+            foreach (var i in _allItems) i.IsSelected = false;
+            item.IsSelected = true;
+            list.SelectedItems.Add(item);
+        }
+
+        PreviewItemChanged?.Invoke(this, item);
+        ShowItemMenu(list, item, e.GetPosition(list));
+        e.Handled = true;
+    }
+
+    private bool CanModifyFiles => !_isRecycleBin && !_currentPath.StartsWith("::", StringComparison.Ordinal);
+
+    private void ShowItemMenu(FrameworkElement target, FileSystemItem item, Point position)
+    {
+        var menu = new MenuFlyout();
+        menu.Items.Add(CreateMenuItem("打开", "\uE8E5", () => OpenItem(item)));
+
+        if (item.IsDirectory && CanModifyFiles)
+            menu.Items.Add(CreateMenuItem("在新标签页中打开", "\uE8A7", () => NewTabRequested?.Invoke(this, item.FullPath)));
+
+        if (!item.IsDirectory && CanModifyFiles)
+            menu.Items.Add(CreateMenuItem("打开方式…", "\uE8E5", () => OpenWith(item.FullPath)));
+
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        if (CanModifyFiles)
+        {
+            menu.Items.Add(CreateMenuItem("复制", "\uE8C8", CopySelected));
+            menu.Items.Add(CreateMenuItem("剪切", "\uE8C6", CutSelected));
+            menu.Items.Add(CreateMenuItem("粘贴", "\uE77F", () => _ = PasteAsync()));
+            menu.Items.Add(new MenuFlyoutSeparator());
+            menu.Items.Add(CreateMenuItem("重命名", "\uE8AC", () => _ = RenameSelectedAsync()));
+        }
+
+        menu.Items.Add(CreateMenuItem("删除", "\uE74D", () => _ = DeleteSelectedAsync()));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(CreateMenuItem("复制路径", "\uE71B", CopySelectedPaths));
+
+        if (CanModifyFiles)
+            menu.Items.Add(BuildTagMenu());
+
+        menu.Items.Add(CreateMenuItem("属性", "\uE946", () => _ = ShowPropertiesAsync(item)));
+        menu.ShowAt(target, position);
+    }
+
+    private void ShowBackgroundMenu(FrameworkElement target, Point position)
+    {
+        var menu = new MenuFlyout();
+
+        if (CanModifyFiles)
+        {
+            menu.Items.Add(CreateMenuItem("新建文件夹", "\uE8F4", () => _ = NewFolderAsync()));
+            menu.Items.Add(CreateMenuItem("新建文本文档", "\uE8A5", () => _ = NewFileAsync()));
+            menu.Items.Add(CreateMenuItem("粘贴", "\uE77F", () => _ = PasteAsync()));
+            menu.Items.Add(new MenuFlyoutSeparator());
+        }
+
+        menu.Items.Add(CreateMenuItem("全选", "\uE8B3", SelectAllVisible));
+        menu.Items.Add(CreateMenuItem("刷新", "\uE72C", Refresh));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(CreateMenuItem("属性", "\uE946", () => _ = ShowPropertiesAsync(_currentPath)));
+        menu.ShowAt(target, position);
+    }
+
+    private static MenuFlyoutItem CreateMenuItem(string text, string glyph, Action action)
+    {
+        var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
+        item.Click += (_, __) => action();
+        return item;
+    }
+
+    private MenuFlyoutSubItem BuildTagMenu()
+    {
+        var sub = new MenuFlyoutSubItem { Text = "标签", Icon = new FontIcon { Glyph = "\uE8EC" } };
+        foreach (var (name, colorHex) in TagStore.AllTags())
+        {
+            var item = new MenuFlyoutItem { Text = name };
+            item.Icon = new FontIcon
+            {
+                Glyph = "\uE8EC",
+                Foreground = new SolidColorBrush(ParseHexColor(colorHex)),
+            };
+            item.Click += (_, __) => SetTagForSelected(name);
+            sub.Items.Add(item);
+        }
+        sub.Items.Add(new MenuFlyoutSeparator());
+        var clear = new MenuFlyoutItem { Text = "清除标签" };
+        clear.Click += (_, __) => SetTagForSelected(null);
+        sub.Items.Add(clear);
+        return sub;
+    }
+
+    private static Windows.UI.Color ParseHexColor(string hex)
+        => Microsoft.UI.ColorHelper.FromArgb(
+            255,
+            byte.Parse(hex.Substring(1, 2), NumberStyles.HexNumber),
+            byte.Parse(hex.Substring(3, 2), NumberStyles.HexNumber),
+            byte.Parse(hex.Substring(5, 2), NumberStyles.HexNumber));
+
+    private void CopySelectedPaths()
+    {
+        var selected = GetSelected();
+        var text = selected.Count > 0
+            ? string.Join(Environment.NewLine, selected.Select(i => i.FullPath))
+            : _currentPath;
+        SetClipboardText(text);
+    }
+
+    private static void SetClipboardText(string text)
+    {
+        try
+        {
+            var package = new DataPackage();
+            package.SetText(text);
+            Clipboard.SetContent(package);
+            Clipboard.Flush();
+        }
+        catch { /* 剪贴板被占用时忽略 */ }
+    }
+
+    private static void OpenWith(string path)
+    {
+        try
+        {
+            var info = new ProcessStartInfo("rundll32.exe") { UseShellExecute = true };
+            info.ArgumentList.Add("shell32.dll,OpenAs_RunDLL");
+            info.ArgumentList.Add(path);
+            Process.Start(info);
+        }
+        catch { /* 打开方式不可用时忽略 */ }
+    }
+
+    private void ContentHost_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (FindItem(e.OriginalSource) != null) return;
+        if (IsInsideScrollBar(e.OriginalSource as DependencyObject)) return;
+        GoUpRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>从命中元素向上查找所属的文件项（ListView 内部的 presenter 自身往往没有 DataContext）。</summary>
+    private static FileSystemItem? FindItem(object? source)
+    {
+        var node = source as DependencyObject;
+        while (node != null)
+        {
+            if (node is FrameworkElement { DataContext: FileSystemItem item }) return item;
+            node = VisualTreeHelper.GetParent(node);
+        }
+        return null;
+    }
+
+    private static bool IsInsideScrollBar(DependencyObject? node)
+    {
+        while (node != null)
+        {
+            if (node is ScrollBar) return true;
+            node = VisualTreeHelper.GetParent(node);
+        }
+        return false;
+    }
+
+    // ================== 属性对话框 ==================
+
+    private async Task ShowPropertiesAsync(FileSystemItem item) => await ShowPropertiesAsync(item.FullPath);
+
+    private async Task ShowPropertiesAsync(string path)
+    {
+        var isDirectory = Directory.Exists(path);
+        var name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
+        if (string.IsNullOrEmpty(name)) name = path;
+        var parent = Path.GetDirectoryName(path.TrimEnd(Path.DirectorySeparatorChar)) ?? path;
+
+        var panel = new StackPanel { Spacing = 8, MinWidth = 460 };
+
+        void AddRow(string label, string value)
+        {
+            var row = new Grid { ColumnSpacing = 12 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var caption = new TextBlock
+            {
+                Text = label,
+                Opacity = 0.6,
+                VerticalAlignment = VerticalAlignment.Top,
+            };
+            var content = new TextBlock
+            {
+                Text = value,
+                IsTextSelectionEnabled = true,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            Grid.SetColumn(caption, 0);
+            Grid.SetColumn(content, 1);
+            row.Children.Add(caption);
+            row.Children.Add(content);
+            panel.Children.Add(row);
+        }
+
+        AddRow("名称", name);
+        AddRow("位置", parent);
+        AddRow("类型", isDirectory ? "文件夹" : DescribeType(path));
+
+        var sizeBlock = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var sizeRow = new Grid { ColumnSpacing = 12 };
+        sizeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
+        sizeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var sizeCaption = new TextBlock { Text = "大小", Opacity = 0.6 };
+        Grid.SetColumn(sizeCaption, 0);
+        Grid.SetColumn(sizeBlock, 1);
+        sizeRow.Children.Add(sizeCaption);
+        sizeRow.Children.Add(sizeBlock);
+        panel.Children.Add(sizeRow);
+
+        AddRow("创建时间", GetTime(path, created: true));
+        AddRow("修改时间", GetTime(path, created: false));
+        AddRow("属性", GetAttributes(path));
+
+        TextBlock? md5 = null, sha1 = null, sha256 = null;
+        if (!isDirectory)
+        {
+            panel.Children.Add(new MenuFlyoutSeparator());
+            md5 = AddHashRow(panel, "MD5");
+            sha1 = AddHashRow(panel, "SHA-1");
+            sha256 = AddHashRow(panel, "SHA-256");
+        }
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "属性",
+            Content = new ScrollViewer { Content = panel, MaxHeight = 560 },
+            CloseButtonText = "关闭",
+        };
+
+        var show = dialog.ShowAsync();
+
+        if (isDirectory)
+        {
+            var root = path;
+            _ = Task.Run(() => FileSystemItem.CalcFolderSize(root)).ContinueWith(t =>
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    sizeBlock.Text = t.IsFaulted
+                        ? "无法计算"
+                        : $"{FileSystemItem.FormatBytes(t.Result.Size)}（{t.Result.Files} 个文件）";
+                });
+            });
+        }
+        else
+        {
+            sizeBlock.Text = FileSystemItem.FormatBytes(FileSize(path));
+            if (md5 != null && sha1 != null && sha256 != null)
+                _ = ComputeHashesAsync(path, md5, sha1, sha256);
+        }
+
+        await show;
+    }
+
+    private static TextBlock AddHashRow(StackPanel panel, string label)
+    {
+        var caption = new TextBlock { Text = label, Opacity = 0.6, Margin = new Thickness(0, 4, 0, 0) };
+        var value = new TextBlock
+        {
+            Text = "计算中…",
+            IsTextSelectionEnabled = true,
+            TextWrapping = TextWrapping.Wrap,
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 12,
+        };
+        panel.Children.Add(caption);
+        panel.Children.Add(value);
+        return value;
+    }
+
+    private static async Task ComputeHashesAsync(string path, TextBlock md5, TextBlock sha1, TextBlock sha256)
+    {
+        try
+        {
+            var (m, s1, s256) = await Task.Run(() =>
+            {
+                using var md5Hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+                using var sha1Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+                using var sha256Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                using var stream = File.OpenRead(path);
+                var buffer = new byte[81920];
+                int read;
+                while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    md5Hash.AppendData(buffer, 0, read);
+                    sha1Hash.AppendData(buffer, 0, read);
+                    sha256Hash.AppendData(buffer, 0, read);
+                }
+                return (Convert.ToHexString(md5Hash.GetHashAndReset()),
+                        Convert.ToHexString(sha1Hash.GetHashAndReset()),
+                        Convert.ToHexString(sha256Hash.GetHashAndReset()));
+            });
+            md5.Text = m;
+            sha1.Text = s1;
+            sha256.Text = s256;
+        }
+        catch
+        {
+            md5.Text = "读取失败";
+            sha1.Text = "读取失败";
+            sha256.Text = "读取失败";
+        }
+    }
+
+    private static string DescribeType(string path)
+    {
+        var ext = Path.GetExtension(path);
+        return string.IsNullOrEmpty(ext) ? "文件" : $"{ext.TrimStart('.').ToUpperInvariant()} 文件";
+    }
+
+    private static string GetTime(string path, bool created)
+    {
+        try
+        {
+            return created
+                ? (Directory.Exists(path) ? Directory.GetCreationTime(path) : File.GetCreationTime(path)).ToString("yyyy-MM-dd HH:mm:ss")
+                : (Directory.Exists(path) ? Directory.GetLastWriteTime(path) : File.GetLastWriteTime(path)).ToString("yyyy-MM-dd HH:mm:ss");
+        }
+        catch { return "未知"; }
+    }
+
+    private static string GetAttributes(string path)
+    {
+        try
+        {
+            var attributes = File.GetAttributes(path);
+            var parts = new List<string>();
+            if (attributes.HasFlag(FileAttributes.Directory)) parts.Add("目录");
+            if (attributes.HasFlag(FileAttributes.ReadOnly)) parts.Add("只读");
+            if (attributes.HasFlag(FileAttributes.Hidden)) parts.Add("隐藏");
+            if (attributes.HasFlag(FileAttributes.System)) parts.Add("系统");
+            if (attributes.HasFlag(FileAttributes.Archive)) parts.Add("存档");
+            if (attributes.HasFlag(FileAttributes.Temporary)) parts.Add("临时");
+            return parts.Count > 0 ? string.Join("、", parts) : "普通";
+        }
+        catch { return "未知"; }
     }
 
     // ================== 框选（Lasso / Marquee） ==================
@@ -778,6 +1212,14 @@ public sealed partial class FileExplorerPage : Page
     {
         switch (e.Key)
         {
+            case Windows.System.VirtualKey.Enter:
+                OpenSelection();
+                e.Handled = true;
+                break;
+            case Windows.System.VirtualKey.Back:
+                GoUpRequested?.Invoke(this, EventArgs.Empty);
+                e.Handled = true;
+                break;
             case Windows.System.VirtualKey.Delete:
                 _ = DeleteSelectedAsync();
                 e.Handled = true;
@@ -844,6 +1286,7 @@ public sealed partial class FileExplorerPage : Page
         if (selected.Count == 0) return;
         _clipboardPaths = selected.Select(i => i.FullPath).ToList();
         _clipboardIsCut = true;
+        _ = SetSystemClipboardAsync(_clipboardPaths, cut: true);
     }
 
     public void CopySelected()
@@ -852,22 +1295,78 @@ public sealed partial class FileExplorerPage : Page
         if (selected.Count == 0) return;
         _clipboardPaths = selected.Select(i => i.FullPath).ToList();
         _clipboardIsCut = false;
+        _ = SetSystemClipboardAsync(_clipboardPaths, cut: false);
     }
 
-    public Task PasteAsync()
+    /// <summary>把文件列表写入 Windows 剪贴板，实现与资源管理器/其他应用的复制粘贴互通。</summary>
+    private static async Task SetSystemClipboardAsync(IReadOnlyList<string> paths, bool cut)
     {
-        if (_isRecycleBin) return Task.CompletedTask;
-        if (_clipboardPaths == null || _clipboardPaths.Count == 0) return Task.CompletedTask;
+        try
+        {
+            var package = new DataPackage
+            {
+                RequestedOperation = cut ? DataPackageOperation.Move : DataPackageOperation.Copy,
+            };
+            var items = new List<Windows.Storage.IStorageItem>();
+            foreach (var path in paths)
+            {
+                try
+                {
+                    if (Directory.Exists(path)) items.Add(await Windows.Storage.StorageFolder.GetFolderFromPathAsync(path));
+                    else if (File.Exists(path)) items.Add(await Windows.Storage.StorageFile.GetFileFromPathAsync(path));
+                }
+                catch { /* 单个项目无法包装时跳过 */ }
+            }
+            if (items.Count > 0) package.SetStorageItems(items);
+            Clipboard.SetContent(package);
+            Clipboard.Flush();
+        }
+        catch { /* 剪贴板被其他应用占用时忽略 */ }
+    }
 
-        foreach (var src in _clipboardPaths.ToList())
+    /// <summary>优先读取 Windows 剪贴板中的文件，其次回退到应用内剪贴板。</summary>
+    private static async Task<(List<string> Paths, bool IsCut)> ReadClipboardAsync()
+    {
+        try
+        {
+            var content = Clipboard.GetContent();
+            if (content.Contains(StandardDataFormats.StorageItems))
+            {
+                var items = await content.GetStorageItemsAsync();
+                var paths = items.Select(i => i.Path)
+                    .Where(p => !string.IsNullOrEmpty(p))
+                    .ToList();
+                if (paths.Count > 0)
+                    return (paths, content.RequestedOperation == DataPackageOperation.Move);
+            }
+        }
+        catch { /* 回退到应用内剪贴板 */ }
+
+        return (_clipboardPaths?.ToList() ?? new List<string>(), _clipboardIsCut);
+    }
+
+    public async Task PasteAsync()
+    {
+        if (_isRecycleBin || _currentPath.StartsWith("::", StringComparison.Ordinal)) return;
+
+        var (sources, isCut) = await ReadClipboardAsync();
+        if (sources.Count == 0) return;
+
+        var targetDir = _currentPath.TrimEnd(Path.DirectorySeparatorChar);
+        foreach (var src in sources)
         {
             try
             {
-                var name = Path.GetFileName(src.TrimEnd(Path.DirectorySeparatorChar));
+                if (!Directory.Exists(src) && !File.Exists(src)) continue;
+                var trimmed = src.TrimEnd(Path.DirectorySeparatorChar);
+                if (string.Equals(Path.GetDirectoryName(trimmed), targetDir, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var name = Path.GetFileName(trimmed);
                 var isDir = Directory.Exists(src);
                 var dest = GetUniquePath(Path.Combine(_currentPath, name), isDir);
 
-                if (_clipboardIsCut)
+                if (isCut)
                 {
                     if (isDir) FileSystem.MoveDirectory(src, dest);
                     else FileSystem.MoveFile(src, dest);
@@ -881,9 +1380,13 @@ public sealed partial class FileExplorerPage : Page
             catch { /* 跳过无法粘贴的项目 */ }
         }
 
-        if (_clipboardIsCut) _clipboardPaths = null;
+        if (isCut)
+        {
+            _clipboardPaths = null;
+            _clipboardIsCut = false;
+        }
+
         Refresh();
-        return Task.CompletedTask;
     }
 
     public async Task DeleteSelectedAsync()
