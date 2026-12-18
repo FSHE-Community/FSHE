@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Enumeration;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -514,23 +515,49 @@ public class FileSystemItem : INotifyPropertyChanged
         return $"{bytes} B";
     }
 
-    /// <summary>迭代递归统计文件夹总大小与文件数（无权限目录自动跳过）。</summary>
+    /// <summary>迭代递归统计文件夹总大小与文件数（无权限目录自动跳过，一次枚举同时拿到大小与属性）。</summary>
     public static (long Size, int Files) CalcFolderSize(string root)
     {
         long size = 0;
         int files = 0;
         var dirs = new Stack<string>();
         dirs.Push(root);
+
+        var options = new EnumerationOptions
+        {
+            IgnoreInaccessible = true,
+            RecurseSubdirectories = false,
+            ReturnSpecialDirectories = false,
+            AttributesToSkip = 0,
+        };
+
         while (dirs.Count > 0)
         {
             var dir = dirs.Pop();
             try
             {
-                foreach (var f in Directory.EnumerateFiles(dir))
+                var entries = new FileSystemEnumerable<(bool IsDirectory, long Length, string Path, FileAttributes Attributes)>(
+                    dir,
+                    (ref FileSystemEntry entry) => (
+                        entry.IsDirectory,
+                        entry.IsDirectory ? 0L : entry.Length,
+                        entry.ToFullPath(),
+                        entry.Attributes),
+                    options);
+
+                foreach (var entry in entries)
                 {
-                    try { size += new FileInfo(f).Length; files++; } catch { /* 跳过 */ }
+                    if (entry.IsDirectory)
+                    {
+                        if ((entry.Attributes & FileAttributes.ReparsePoint) == 0)
+                            dirs.Push(entry.Path);
+                    }
+                    else
+                    {
+                        size += entry.Length;
+                        files++;
+                    }
                 }
-                foreach (var d in Directory.EnumerateDirectories(dir)) dirs.Push(d);
             }
             catch { /* 无权限 */ }
         }

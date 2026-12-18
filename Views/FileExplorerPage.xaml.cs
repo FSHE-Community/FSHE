@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -7,6 +8,7 @@ using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Text;
 using FSHE.Models;
+using FSHE.Services;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -73,6 +75,7 @@ public sealed partial class FileExplorerPage : Page
 
     private static List<string>? _clipboardPaths;
     private static bool _clipboardIsCut;
+    private readonly SemaphoreSlim _pasteGate = new(1, 1);
 
     private readonly List<FileSystemItem> _allItems = new();
     private string _currentPath = string.Empty;
@@ -848,24 +851,7 @@ public sealed partial class FileExplorerPage : Page
     {
         try
         {
-            var (m, s1, s256) = await Task.Run(() =>
-            {
-                using var md5Hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
-                using var sha1Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
-                using var sha256Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                using var stream = File.OpenRead(path);
-                var buffer = new byte[81920];
-                int read;
-                while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
-                {
-                    md5Hash.AppendData(buffer, 0, read);
-                    sha1Hash.AppendData(buffer, 0, read);
-                    sha256Hash.AppendData(buffer, 0, read);
-                }
-                return (Convert.ToHexString(md5Hash.GetHashAndReset()),
-                        Convert.ToHexString(sha1Hash.GetHashAndReset()),
-                        Convert.ToHexString(sha256Hash.GetHashAndReset()));
-            });
+            var (m, s1, s256) = await ComputeHashesCoreAsync(path);
             md5.Text = m;
             sha1.Text = s1;
             sha256.Text = s256;
@@ -876,6 +862,37 @@ public sealed partial class FileExplorerPage : Page
             sha1.Text = "读取失败";
             sha256.Text = "读取失败";
         }
+    }
+
+    /// <summary>单次顺序异步读取同时算出三种哈希，1 MiB 缓冲 + 池化，避免占用线程池线程。</summary>
+    private static async Task<(string Md5, string Sha1, string Sha256)> ComputeHashesCoreAsync(string path)
+    {
+        using var md5Hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+        using var sha1Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        using var sha256Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+
+        const int bufferSize = 1024 * 1024;
+        var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+        try
+        {
+            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            int read;
+            while ((read = await stream.ReadAsync(buffer.AsMemory(0, bufferSize))) > 0)
+            {
+                md5Hash.AppendData(buffer, 0, read);
+                sha1Hash.AppendData(buffer, 0, read);
+                sha256Hash.AppendData(buffer, 0, read);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        return (Convert.ToHexString(md5Hash.GetHashAndReset()),
+                Convert.ToHexString(sha1Hash.GetHashAndReset()),
+                Convert.ToHexString(sha256Hash.GetHashAndReset()));
     }
 
     private static string DescribeType(string path)
@@ -1352,38 +1369,28 @@ public sealed partial class FileExplorerPage : Page
         var (sources, isCut) = await ReadClipboardAsync();
         if (sources.Count == 0) return;
 
-        var targetDir = _currentPath.TrimEnd(Path.DirectorySeparatorChar);
-        foreach (var src in sources)
+        // 同一时间只跑一个粘贴任务，避免连续 Ctrl+V 并发写同一目标
+        await _pasteGate.WaitAsync();
+        try
         {
-            try
+            // 整个粘贴（含目录扫描与 I/O）放到后台线程，UI 线程只负责等待与最后刷新
+            var results = await Task.Run(() =>
+                FileOperationService.PasteAsync(sources, _currentPath, move: isCut));
+
+            // 剪切：所有项都成功后才清空应用内“待移动”状态；失败的项保留，方便重试
+            if (isCut && results.All(r => r.Succeeded))
             {
-                if (!Directory.Exists(src) && !File.Exists(src)) continue;
-                var trimmed = src.TrimEnd(Path.DirectorySeparatorChar);
-                if (string.Equals(Path.GetDirectoryName(trimmed), targetDir, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                var name = Path.GetFileName(trimmed);
-                var isDir = Directory.Exists(src);
-                var dest = GetUniquePath(Path.Combine(_currentPath, name), isDir);
-
-                if (isCut)
-                {
-                    if (isDir) FileSystem.MoveDirectory(src, dest);
-                    else FileSystem.MoveFile(src, dest);
-                }
-                else
-                {
-                    if (isDir) FileSystem.CopyDirectory(src, dest);
-                    else FileSystem.CopyFile(src, dest);
-                }
+                _clipboardPaths = null;
+                _clipboardIsCut = false;
             }
-            catch { /* 跳过无法粘贴的项目 */ }
         }
-
-        if (isCut)
+        catch (OperationCanceledException)
         {
-            _clipboardPaths = null;
-            _clipboardIsCut = false;
+            // 取消后保留剪贴板状态，刷新目标目录展示已完成的拷贝
+        }
+        finally
+        {
+            _pasteGate.Release();
         }
 
         Refresh();
