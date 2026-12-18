@@ -64,8 +64,7 @@ public sealed partial class HomePage : Page
                 ShellIconHelper.GetDriveIcon(drive.Name),
                 fraction,
                 spaceText,
-                fraction >= 0.9 ? "#E5534B" : "#4CC2FF",
-                $"{label}\n{spaceText}"));
+                fraction >= 0.9 ? "#E5534B" : "#4CC2FF"));
         }
 
         DrivesList.ItemsSource = cards;
@@ -81,14 +80,13 @@ public sealed partial class HomePage : Page
     public sealed class DriveCard
     {
         public DriveCard(string root, string label, ImageSource icon,
-            double usedFraction, string spaceText, string barColorHex, string toolTipText)
+            double usedFraction, string spaceText, string barColorHex)
         {
             Root = root;
             Label = label;
             Icon = icon;
             UsedFraction = usedFraction;
             SpaceText = spaceText;
-            ToolTipText = toolTipText;
             byte a = 255,
                 r = byte.Parse(barColorHex.Substring(1, 2), System.Globalization.NumberStyles.HexNumber),
                 g = byte.Parse(barColorHex.Substring(3, 2), System.Globalization.NumberStyles.HexNumber),
@@ -101,7 +99,6 @@ public sealed partial class HomePage : Page
         public ImageSource Icon { get; }
         public double UsedFraction { get; }
         public string SpaceText { get; }
-        public string ToolTipText { get; }
         public Brush BarBrush { get; }
     }
 }

@@ -43,8 +43,7 @@
                             BorderThickness="1"
                             Click="DriveCard_Click"
                             CornerRadius="8"
-                            Tag="{Binding Root}"
-                            ToolTipService.ToolTip="{Binding ToolTipText}">
+                            Tag="{Binding Root}">
                             <StackPanel Orientation="Horizontal" Spacing="12">
                                 <Image
                                     Width="32"
