@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     FSHE 一键安装脚本：从 GitHub Releases 下载最新安装包并静默安装。
 
@@ -29,7 +29,7 @@
     irm https://raw.githubusercontent.com/FSHE-Community/FSHE/main/install.ps1 | iex
 
 .EXAMPLE
-    .\install.ps1 -Version 1.1.1
+    .\install.ps1 -Version 1.2.0.0
 
 .EXAMPLE
     .\install.ps1 -Mirror https://ghfast.top
