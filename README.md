@@ -1,4 +1,8 @@
-<h1 align="center"><a href="https://github.com/FSHE-Community/FSHE">FSHE</a></h1>
+<h1 align="center">
+  <a href="https://github.com/FSHE-Community/FSHE">
+    <img src="Assets/Square150x150Logo.scale-200.png" alt="FSHE" width="120" height="120">
+  </a>
+</h1>
 
 <h3 align="center">让 Windows 文件管理 更现代 | 基于 WinUI 3 的开源文件资源管理器</h3>
 
