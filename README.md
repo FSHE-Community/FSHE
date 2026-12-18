@@ -82,6 +82,8 @@ iwr https://raw.githubusercontent.com/FSHE-Community/FSHE/main/install.ps1 -OutF
 - 静默安装参数：`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`
 - 默认安装到 `%LocalAppData%\Programs\FSHE`，可自行改路径
 
+> **说明**：FSHE 暂未购买代码签名证书，首次运行安装包时 Windows SmartScreen 可能提示「Windows 已保护你的电脑 / 未知发布者」。这是未签名软件的常规提示，并非病毒；点击「更多信息 → 仍要运行」即可。也可以在 Release 页用提供的 SHA-256 校验安装包完整性。
+
 ## 🛠️ 构建与运行
 
 ### 环境要求
