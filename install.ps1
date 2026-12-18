@@ -11,7 +11,7 @@
 #
 # Usage:
 #    irm https://raw.githubusercontent.com/FSHE-Community/FSHE/main/install.ps1 | iex
-#    .\install.ps1 -Version 1.2.0.0
+#    .\install.ps1 -Version 1.2.0.1
 #    .\install.ps1 -Mirror https://ghfast.top
 #    .\install.ps1 -Uninstall
 
