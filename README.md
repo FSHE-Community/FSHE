@@ -69,7 +69,7 @@ iwr https://raw.githubusercontent.com/FSHE-Community/FSHE/main/install.ps1 -OutF
 .\install.ps1 -LocalInstaller .\FSHE-Setup-1.2.0.2.exe   # 装本地已有的安装包（离线）
 ```
 
-> 从 GitHub 直连下载慢（国内常见）时可加镜像，脚本会用 Release 的 SHA256 校验安装包：
+> 从 GitHub 直连下载慢（中国国内常见）时可加镜像，脚本会用 Release 的 SHA256 校验安装包：
 >
 > ```powershell
 > .\install.ps1 -Mirror https://ghfast.top
